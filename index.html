@@ -82,6 +82,12 @@
     .stats .danger {
       color: var(--warn);
     }
+
+    .audio-note {
+      margin-top: 8px;
+      font-size: 0.8rem;
+      color: #c8dbef;
+    }
   </style>
 </head>
 <body>
@@ -93,8 +99,9 @@
       <div>Spheres: <b id="count">0</b></div>
       <div>Bounces: <b id="bounces">0</b></div>
       <div>FPS: <b id="fps">0</b></div>
-      <div>Status: <b id="status" class="danger">Running</b></div>
+      <div>Status: <b id="status">Uncapped</b></div>
     </div>
+    <p class="audio-note" id="audio-note">Click anywhere once to enable bounce beeps.</p>
   </div>
 
   <script>
@@ -104,7 +111,7 @@
     const countEl = document.getElementById('count');
     const bouncesEl = document.getElementById('bounces');
     const fpsEl = document.getElementById('fps');
-    const statusEl = document.getElementById('status');
+    const audioNoteEl = document.getElementById('audio-note');
 
     let w = 0;
     let h = 0;
@@ -112,8 +119,10 @@
     let totalBounces = 0;
     let previousTime = performance.now();
 
-    // Keep this high to intentionally stress the machine while still avoiding browser lockups.
-    const HARD_LIMIT = 16384;
+    const melody = [220, 247, 262, 294, 330, 349, 392, 440, 494, 523];
+    const SHRINK_CURVE = 20000;
+    let melodyIndex = 0;
+    let audioCtx = null;
 
     const random = (min, max) => min + Math.random() * (max - min);
 
@@ -158,7 +167,7 @@
         const speed = Math.max(1.7, this.speed * random(0.93, 1.08));
 
         // Smaller over time to keep more objects moving and visible while count explodes.
-        const shrinkFactor = Math.max(0.45, 1 - spheres.length / HARD_LIMIT);
+        const shrinkFactor = Math.max(0.45, 1 - spheres.length / SHRINK_CURVE);
         const newRadius = Math.max(1.35, this.r * (0.985 * shrinkFactor + 0.015));
 
         return new Sphere(
@@ -197,6 +206,43 @@
         ctx.arc(this.x, this.y, radius, 0, Math.PI * 2);
         ctx.fill();
       }
+    }
+
+    function unlockAudio() {
+      if (!audioCtx) {
+        audioCtx = new AudioContext();
+      }
+
+      if (audioCtx.state === 'suspended') {
+        audioCtx.resume();
+      }
+
+      audioNoteEl.textContent = 'Bounce beeps enabled.';
+    }
+
+    function playBounceBeep() {
+      if (!audioCtx || audioCtx.state !== 'running') {
+        return;
+      }
+
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      const startAt = audioCtx.currentTime;
+      const frequency = melody[melodyIndex % melody.length];
+
+      melodyIndex += 1;
+
+      osc.type = 'sine';
+      osc.frequency.value = frequency;
+
+      gain.gain.setValueAtTime(0.0001, startAt);
+      gain.gain.exponentialRampToValueAtTime(0.04, startAt + 0.006);
+      gain.gain.exponentialRampToValueAtTime(0.0001, startAt + 0.07);
+
+      osc.connect(gain);
+      gain.connect(audioCtx.destination);
+      osc.start(startAt);
+      osc.stop(startAt + 0.075);
     }
 
     function resize() {
@@ -246,9 +292,10 @@
         const bounced = s.update();
         s.draw();
 
-        if (bounced && spheres.length + additions.length < HARD_LIMIT) {
+        if (bounced) {
           additions.push(s.duplicate());
           totalBounces++;
+          playBounceBeep();
         }
       }
 
@@ -258,10 +305,6 @@
 
       countEl.textContent = spheres.length.toLocaleString();
       bouncesEl.textContent = totalBounces.toLocaleString();
-
-      if (spheres.length >= HARD_LIMIT) {
-        statusEl.textContent = 'Capped';
-      }
 
       requestAnimationFrame(tick);
     }
@@ -273,6 +316,8 @@
     window.addEventListener('resize', () => {
       resize();
     });
+
+    window.addEventListener('pointerdown', unlockAudio, { once: true });
   </script>
 </body>
 </html>
