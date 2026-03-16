@@ -1,0 +1,278 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Sphere Multiplication Stress Test</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --hud-bg: rgba(10, 10, 18, 0.55);
+      --hud-border: rgba(255, 255, 255, 0.16);
+      --text-main: #e6f2ff;
+      --text-dim: #9db8d3;
+      --accent: #56ccf2;
+      --warn: #ff7b7b;
+    }
+
+    * { box-sizing: border-box; }
+
+    html,
+    body {
+      margin: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      font-family: Inter, Segoe UI, system-ui, -apple-system, sans-serif;
+      color: var(--text-main);
+      background:
+        radial-gradient(circle at 20% 15%, rgba(120, 184, 255, 0.26), transparent 40%),
+        radial-gradient(circle at 80% 75%, rgba(131, 87, 255, 0.2), transparent 42%),
+        linear-gradient(165deg, #030711 0%, #091122 36%, #0f2444 72%, #152f58 100%);
+    }
+
+    #scene {
+      display: block;
+      width: 100vw;
+      height: 100vh;
+      filter: saturate(1.1) contrast(1.08);
+    }
+
+    .hud {
+      position: fixed;
+      top: 16px;
+      left: 16px;
+      max-width: min(480px, calc(100vw - 32px));
+      padding: 12px 14px;
+      border: 1px solid var(--hud-border);
+      border-radius: 12px;
+      background: var(--hud-bg);
+      backdrop-filter: blur(7px);
+      box-shadow: 0 8px 28px rgba(0, 0, 0, 0.35);
+      pointer-events: none;
+      line-height: 1.35;
+    }
+
+    .hud h1 {
+      margin: 0 0 6px;
+      font-size: 1.05rem;
+      letter-spacing: 0.01em;
+      color: #eff7ff;
+    }
+
+    .hud p {
+      margin: 0;
+      color: var(--text-dim);
+      font-size: 0.88rem;
+    }
+
+    .stats {
+      margin-top: 10px;
+      display: grid;
+      grid-template-columns: repeat(2, minmax(120px, 1fr));
+      gap: 6px 14px;
+      font-size: 0.86rem;
+    }
+
+    .stats b {
+      color: var(--accent);
+      font-weight: 600;
+    }
+
+    .stats .danger {
+      color: var(--warn);
+    }
+  </style>
+</head>
+<body>
+  <canvas id="scene"></canvas>
+  <div class="hud">
+    <h1>Sphere Multiplication Stress Test</h1>
+    <p>Every wall bounce duplicates a sphere. Growth is exponential and will quickly consume GPU/CPU resources.</p>
+    <div class="stats">
+      <div>Spheres: <b id="count">0</b></div>
+      <div>Bounces: <b id="bounces">0</b></div>
+      <div>FPS: <b id="fps">0</b></div>
+      <div>Status: <b id="status" class="danger">Running</b></div>
+    </div>
+  </div>
+
+  <script>
+    const canvas = document.getElementById('scene');
+    const ctx = canvas.getContext('2d');
+
+    const countEl = document.getElementById('count');
+    const bouncesEl = document.getElementById('bounces');
+    const fpsEl = document.getElementById('fps');
+    const statusEl = document.getElementById('status');
+
+    let w = 0;
+    let h = 0;
+    const spheres = [];
+    let totalBounces = 0;
+    let previousTime = performance.now();
+
+    // Keep this high to intentionally stress the machine while still avoiding browser lockups.
+    const HARD_LIMIT = 16384;
+
+    const random = (min, max) => min + Math.random() * (max - min);
+
+    class Sphere {
+      constructor(x, y, r, vx, vy, hue, zDepth = Math.random()) {
+        this.x = x;
+        this.y = y;
+        this.r = r;
+        this.vx = vx;
+        this.vy = vy;
+        this.hue = hue;
+        this.zDepth = zDepth;
+      }
+
+      get speed() {
+        return Math.hypot(this.vx, this.vy);
+      }
+
+      update() {
+        this.x += this.vx;
+        this.y += this.vy;
+
+        let didBounce = false;
+
+        if (this.x - this.r <= 0 || this.x + this.r >= w) {
+          this.vx *= -1;
+          this.x = Math.max(this.r, Math.min(w - this.r, this.x));
+          didBounce = true;
+        }
+
+        if (this.y - this.r <= 0 || this.y + this.r >= h) {
+          this.vy *= -1;
+          this.y = Math.max(this.r, Math.min(h - this.r, this.y));
+          didBounce = true;
+        }
+
+        return didBounce;
+      }
+
+      duplicate() {
+        const angle = random(0, Math.PI * 2);
+        const speed = Math.max(1.7, this.speed * random(0.93, 1.08));
+
+        // Smaller over time to keep more objects moving and visible while count explodes.
+        const shrinkFactor = Math.max(0.45, 1 - spheres.length / HARD_LIMIT);
+        const newRadius = Math.max(1.35, this.r * (0.985 * shrinkFactor + 0.015));
+
+        return new Sphere(
+          this.x + Math.cos(angle) * newRadius,
+          this.y + Math.sin(angle) * newRadius,
+          newRadius,
+          Math.cos(angle) * speed,
+          Math.sin(angle) * speed,
+          (this.hue + random(8, 28)) % 360,
+          Math.min(1, Math.max(0, this.zDepth + random(-0.18, 0.18)))
+        );
+      }
+
+      draw() {
+        const radius = this.r * (0.55 + this.zDepth * 0.95);
+        const highlight = 0.38 + this.zDepth * 0.45;
+        const alpha = Math.min(0.97, 0.30 + this.zDepth * 0.62);
+
+        const g = ctx.createRadialGradient(
+          this.x - radius * 0.33,
+          this.y - radius * 0.33,
+          radius * 0.08,
+          this.x,
+          this.y,
+          radius
+        );
+
+        g.addColorStop(0, `hsla(${this.hue}, 100%, ${68 + highlight * 22}%, ${alpha})`);
+        g.addColorStop(0.45, `hsla(${(this.hue + 18) % 360}, 90%, ${42 + highlight * 20}%, ${alpha * 0.92})`);
+        g.addColorStop(1, `hsla(${(this.hue + 36) % 360}, 78%, ${18 + highlight * 9}%, ${alpha * 0.84})`);
+
+        ctx.beginPath();
+        ctx.fillStyle = g;
+        ctx.shadowColor = `hsla(${this.hue}, 100%, 64%, ${0.19 + this.zDepth * 0.37})`;
+        ctx.shadowBlur = radius * (0.9 + this.zDepth * 1.5);
+        ctx.arc(this.x, this.y, radius, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    function resize() {
+      w = canvas.width = window.innerWidth * devicePixelRatio;
+      h = canvas.height = window.innerHeight * devicePixelRatio;
+      canvas.style.width = `${window.innerWidth}px`;
+      canvas.style.height = `${window.innerHeight}px`;
+      ctx.setTransform(devicePixelRatio, 0, 0, devicePixelRatio, 0, 0);
+      w = window.innerWidth;
+      h = window.innerHeight;
+    }
+
+    function seed() {
+      spheres.length = 0;
+      totalBounces = 0;
+      const centerX = w * 0.5;
+      const centerY = h * 0.5;
+
+      for (let i = 0; i < 6; i++) {
+        const angle = (Math.PI * 2 * i) / 6;
+        const speed = random(2.6, 4.8);
+        spheres.push(
+          new Sphere(
+            centerX + Math.cos(angle) * random(14, 30),
+            centerY + Math.sin(angle) * random(14, 30),
+            random(10, 19),
+            Math.cos(angle) * speed,
+            Math.sin(angle) * speed,
+            random(170, 290),
+            random(0.2, 1)
+          )
+        );
+      }
+    }
+
+    function tick(now) {
+      const dt = Math.max(0.001, now - previousTime);
+      previousTime = now;
+      fpsEl.textContent = (1000 / dt).toFixed(0);
+
+      ctx.clearRect(0, 0, w, h);
+
+      const additions = [];
+
+      for (let i = 0; i < spheres.length; i++) {
+        const s = spheres[i];
+        const bounced = s.update();
+        s.draw();
+
+        if (bounced && spheres.length + additions.length < HARD_LIMIT) {
+          additions.push(s.duplicate());
+          totalBounces++;
+        }
+      }
+
+      if (additions.length) {
+        spheres.push(...additions);
+      }
+
+      countEl.textContent = spheres.length.toLocaleString();
+      bouncesEl.textContent = totalBounces.toLocaleString();
+
+      if (spheres.length >= HARD_LIMIT) {
+        statusEl.textContent = 'Capped';
+      }
+
+      requestAnimationFrame(tick);
+    }
+
+    resize();
+    seed();
+    requestAnimationFrame(tick);
+
+    window.addEventListener('resize', () => {
+      resize();
+    });
+  </script>
+</body>
+</html>
